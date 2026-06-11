@@ -4,6 +4,7 @@ from pydantic import BaseModel, ConfigDict, field_validator
 
 from app.src.core.time import ensure_utc
 from app.src.domain.hotdeal.enums import SiteName
+from app.src.domain.user.schemas import UserResponse
 
 
 class CrawledKeyword(BaseModel):
@@ -37,3 +38,9 @@ class SiteInfo(BaseModel):
     name: SiteName
     display_name: str
     search_url_template: str
+
+
+class HotdealBootstrapResponse(BaseModel):
+    user: UserResponse
+    sites: list[SiteInfo]
+    keywords: list[KeywordResponse]

@@ -131,6 +131,25 @@ def test_backend_ci_and_backend_deploy_filters_are_split():
     assert "needs: [changes, lint, test]" in workflow_text
 
 
+def test_backend_pipeline_runs_when_frontend_and_backend_change_together():
+    workflow_text = (PROJECT_ROOT / ".github/workflows/deploy.yml").read_text(
+        encoding="utf-8"
+    )
+    frontend_blocking_backend_ci = (
+        "needs.changes.outputs.backend_ci == 'true' && "
+        "needs.changes.outputs.frontend != 'true'"
+    )
+    frontend_blocking_backend_deploy = (
+        "needs.changes.outputs.backend_deploy == 'true' && "
+        "needs.changes.outputs.frontend != 'true'"
+    )
+
+    assert frontend_blocking_backend_ci not in workflow_text
+    assert frontend_blocking_backend_deploy not in workflow_text
+    assert "if: ${{ needs.changes.outputs.backend_ci == 'true' }}" in workflow_text
+    assert "if: ${{ needs.changes.outputs.backend_deploy == 'true' }}" in workflow_text
+
+
 def test_build_cache_uses_gha_and_registry_sources():
     workflow_text = (PROJECT_ROOT / ".github/workflows/deploy.yml").read_text(
         encoding="utf-8"

@@ -222,6 +222,19 @@ async function getUserInfo() {
     }
 }
 
+async function getHotdealBootstrap() {
+    try {
+        const response = await fetchWithAuth('/hotdeal/v1/bootstrap');
+        if (!response.ok) {
+            return null;
+        }
+        return await response.json();
+    } catch (error) {
+        console.error('핫딜 초기 데이터 조회 실패:', error);
+        return null;
+    }
+}
+
 /**
  * 로그아웃 처리 함수
  * @returns {Promise<boolean>} 로그아웃 성공 여부

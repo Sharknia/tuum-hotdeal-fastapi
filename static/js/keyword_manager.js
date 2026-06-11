@@ -136,7 +136,13 @@ async function deleteKeyword(keywordId) {
     }
 }
 
-async function initKeywordManager() {
+async function initKeywordManager(initialData = null) {
+    if (initialData) {
+        siteList = initialData.sites || [];
+        renderKeywords(initialData.keywords || []);
+        return;
+    }
+
     await loadSites();
     await loadKeywords();
 }

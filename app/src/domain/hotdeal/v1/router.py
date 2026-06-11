@@ -7,7 +7,12 @@ from app.src.core.dependencies.auth import registered_user
 from app.src.core.dependencies.db_session import get_db
 from app.src.core.exceptions.auth_excptions import AuthErrors
 from app.src.core.exceptions.client_exceptions import ClientErrors
-from app.src.domain.hotdeal.schemas import KeywordCreateRequest, KeywordResponse, SiteInfo
+from app.src.domain.hotdeal.schemas import (
+    HotdealBootstrapResponse,
+    KeywordCreateRequest,
+    KeywordResponse,
+    SiteInfo,
+)
 from app.src.domain.hotdeal.services import (
     register_keyword,
     unlink_keyword,
@@ -16,6 +21,7 @@ from app.src.domain.hotdeal.services import (
 from app.src.domain.user.schemas import (
     AuthenticatedUser,
 )
+from app.src.domain.user.services import get_user_info
 from app.src.Infrastructure.crawling.crawlers import get_site_info_list
 from app.src.utils.swsagger_helper import create_responses
 
@@ -91,6 +97,31 @@ async def get_my_keywords_list(
         user_id=login_user.user_id,
     )
     return result
+
+
+@router.get(
+    "/bootstrap",
+    response_model=HotdealBootstrapResponse,
+    status_code=status.HTTP_200_OK,
+    summary="핫딜 초기 화면 데이터 조회",
+    responses=create_responses(
+        AuthErrors.INVALID_TOKEN,
+        AuthErrors.INVALID_TOKEN_PAYLOAD,
+        AuthErrors.USER_NOT_ACTIVE,
+        AuthErrors.USER_NOT_FOUND,
+    ),
+)
+async def get_hotdeal_bootstrap(
+    db: Annotated[AsyncSession, Depends(get_db)],
+    login_user: Annotated[AuthenticatedUser, Depends(registered_user)],
+) -> HotdealBootstrapResponse:
+    user = await get_user_info(db=db, user_id=login_user.user_id)
+    keywords = await view_users_keywords(db=db, user_id=login_user.user_id)
+    return HotdealBootstrapResponse(
+        user=user,
+        sites=get_site_info_list(),
+        keywords=keywords,
+    )
 
 
 @router.get(

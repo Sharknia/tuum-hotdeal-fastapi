@@ -18,7 +18,7 @@
             <div class="nav-content">
                 <div class="nav-left">
                     <img
-                        src="https://ktlnpawucfuxjbufkplf.supabase.co/storage/v1/object/public/pb//tuum.png"
+                        src="/assets/tuum-logo.c2279347.lossless.webp"
                         alt="tuum.day 로고"
                         class="nav-logo"
                     />
@@ -47,8 +47,8 @@
                 </ul>
             </section>
         </main>
-        <script src="./js/auth.js?v=1.0.3"></script>
-        <script src="./js/keyword_manager.js?v=1.0.3"></script>
+        <script src="./js/auth.js?v=20260611.1"></script>
+        <script src="./js/keyword_manager.js?v=20260611.1"></script>
         <script>
             (async () => {
                 if (!hasValidTokens()) {
@@ -57,15 +57,15 @@
                 }
 
                 async function startApp() {
-                    const [userInfo] = await Promise.all([
-                        getUserInfo(),
-                        initKeywordManager()
-                    ]);
+                    const bootstrap = await getHotdealBootstrap();
+                    const userInfo = bootstrap?.user;
 
                     if (!userInfo) {
                         window.location.href = '/login';
                         return;
                     }
+
+                    await initKeywordManager(bootstrap);
 
                     // 관리자 권한 확인 및 링크 표시
                     await showAdminLinkIfPermitted(userInfo);

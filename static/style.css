@@ -19,7 +19,7 @@
     --shadow-color: rgba(0, 0, 0, 0.1);
 
     /* Icons */
-    --main-icon-url: url('https://ktlnpawucfuxjbufkplf.supabase.co/storage/v1/object/public/pb//tuum.png');
+    --main-icon-url: url('/assets/tuum-logo.c2279347.lossless.webp');
 
     /* Fonts */
     --font-family-base: 'Noto Sans KR', sans-serif;

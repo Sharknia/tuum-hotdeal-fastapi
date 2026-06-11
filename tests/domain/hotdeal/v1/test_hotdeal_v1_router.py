@@ -167,6 +167,42 @@ async def test_get_my_keywords_list(
     ]
 
 
+@pytest.mark.asyncio
+async def test_get_hotdeal_bootstrap_returns_user_sites_and_keywords(
+    mocker,
+    mock_client,
+    mock_authenticated_user,
+    override_registered_user,
+):
+    """핫딜 초기 화면에 필요한 사용자, 사이트, 키워드 데이터를 한 번에 조회한다."""
+    override_registered_user(mock_authenticated_user)
+    mocker.patch(
+        "app.src.domain.hotdeal.v1.router.get_user_info",
+        return_value={
+            "id": "00000000-0000-0000-0000-00000000000a",
+            "email": "test@example.com",
+            "nickname": "test_user",
+            "is_active": True,
+            "auth_level": 1,
+            "created_at": "2024-12-31T12:00:00Z",
+        },
+        create=True,
+    )
+    mocker.patch(
+        "app.src.domain.hotdeal.v1.router.view_users_keywords",
+        return_value=[KeywordResponse(id=1, title="keyword", wdate=datetime.now())],
+    )
+
+    response: Response = mock_client.get("/api/hotdeal/v1/bootstrap")
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["user"]["nickname"] == "test_user"
+    assert payload["keywords"][0]["title"] == "keyword"
+    assert payload["sites"]
+    assert {"name", "display_name", "search_url_template"} <= set(payload["sites"][0])
+
+
 class TestGetSitesEndpoint:
     def test_get_sites_returns_200(self, mock_client):
         # when
