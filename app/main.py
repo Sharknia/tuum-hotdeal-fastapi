@@ -125,7 +125,7 @@ async def base_http_exception_handler(
     )
 
 
-if settings.ENVIRONMENT == "local":
+if settings.ENVIRONMENT in {"local", "test"}:
     # 특정 HTML 페이지 서빙 라우트 (API 라우터 뒤, StaticFiles 앞)
     @app.get("/", response_class=RedirectResponse)
     async def read_root():
