@@ -40,11 +40,21 @@ SessionLocal = async_sessionmaker(
 @pytest.fixture(autouse=True)
 def mock_send_email():
     """메일 발송을 mock 처리하여 실제 SMTP 연결 방지"""
+    mock = AsyncMock()
+    mock.return_value = None
     with patch(
         "app.src.Infrastructure.mail.mail_manager.send_email",
-        new_callable=AsyncMock,
-    ) as mock:
-        mock.return_value = None
+        mock,
+    ), patch(
+        "app.src.domain.hotdeal.services.send_email",
+        mock,
+    ), patch(
+        "app.src.domain.user.services.send_email",
+        mock,
+    ), patch(
+        "app.worker_main.send_email",
+        mock,
+    ):
         yield mock
 
 

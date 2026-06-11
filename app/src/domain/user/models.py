@@ -21,8 +21,18 @@ from .enums import AuthLevel
 user_keywords = Table(
     "user_keywords",
     Base.metadata,
-    Column("user_id", UUID(as_uuid=True), ForeignKey("users.id"), primary_key=True),
-    Column("keyword_id", Integer, ForeignKey("hotdeal_keywords.id"), primary_key=True),
+    Column(
+        "user_id",
+        UUID(as_uuid=True),
+        ForeignKey("users.id", ondelete="CASCADE"),
+        primary_key=True,
+    ),
+    Column(
+        "keyword_id",
+        Integer,
+        ForeignKey("hotdeal_keywords.id", ondelete="CASCADE"),
+        primary_key=True,
+    ),
 )
 
 
@@ -43,7 +53,12 @@ class User(Base):
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
     )
 
-    keywords = relationship("Keyword", secondary=user_keywords, back_populates="users")
+    keywords = relationship(
+        "Keyword",
+        secondary=user_keywords,
+        back_populates="users",
+        passive_deletes=True,
+    )
     mail_logs = relationship("MailLog", back_populates="user")
     refresh_tokens = relationship(
         "RefreshToken", back_populates="user", cascade="all, delete-orphan"

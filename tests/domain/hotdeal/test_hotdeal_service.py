@@ -2,10 +2,13 @@ from datetime import timedelta
 from uuid import UUID
 
 import pytest
+from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.src.core.exceptions.base_exceptions import BaseHTTPException
 from app.src.core.exceptions.client_exceptions import ClientErrors
+from app.src.domain.hotdeal.enums import SiteName
+from app.src.domain.hotdeal.models import Keyword, KeywordSite
 from app.src.domain.hotdeal.repositories import is_my_keyword
 from app.src.domain.hotdeal.schemas import KeywordResponse
 from app.src.domain.hotdeal.services import (
@@ -14,6 +17,23 @@ from app.src.domain.hotdeal.services import (
     view_users_keywords,
 )
 from app.src.domain.hotdeal.utils import normalize_keyword
+from app.src.domain.mail.models import MailLog
+from app.src.domain.user.models import user_keywords
+
+
+def _ondelete_for(table, column_name: str, referred_table_name: str) -> str | None:
+    for foreign_key in table.c[column_name].foreign_keys:
+        if foreign_key.column.table.name == referred_table_name:
+            return foreign_key.ondelete
+    raise AssertionError(f"{table.name}.{column_name} does not reference {referred_table_name}")
+
+
+def test_keyword_delete_foreign_keys_match_lifecycle_policy():
+    assert _ondelete_for(KeywordSite.__table__, "keyword_id", "hotdeal_keywords") == "CASCADE"
+    assert _ondelete_for(user_keywords, "keyword_id", "hotdeal_keywords") == "CASCADE"
+    assert _ondelete_for(user_keywords, "user_id", "users") == "CASCADE"
+    assert _ondelete_for(MailLog.__table__, "keyword_id", "hotdeal_keywords") == "SET NULL"
+    assert MailLog.__table__.c.keyword_id.nullable is True
 
 
 @pytest.mark.asyncio
@@ -147,6 +167,50 @@ async def test_unlink_keyword(
         # 키워드 삭제 후 키워드 존재 여부 확인
         result = await is_my_keyword(mock_db_session, UUID(user_id), new_keyword.id)
         assert not result
+
+
+@pytest.mark.asyncio
+async def test_unlink_keyword_deletes_keyword_site_when_last_user_unsubscribes(
+    add_mock_user,
+    mock_db_session: AsyncSession,
+):
+    user_id = UUID("00000000-0000-0000-0000-00000000000a")
+    await mock_db_session.execute(text("PRAGMA foreign_keys=ON"))
+    await add_mock_user(
+        id=user_id,
+        is_active=True,
+        nickname="test_user",
+        password="validpassword",
+    )
+    new_keyword = await register_keyword(
+        db=mock_db_session,
+        title="Keyword",
+        user_id=user_id,
+    )
+    mock_db_session.add(
+        KeywordSite(
+            keyword_id=new_keyword.id,
+            site_name=SiteName.ALGUMON,
+            external_id="deal-1",
+        )
+    )
+    await mock_db_session.commit()
+
+    await unlink_keyword(
+        db=mock_db_session,
+        keyword_id=new_keyword.id,
+        user_id=user_id,
+    )
+
+    keyword = await mock_db_session.scalar(
+        select(Keyword).where(Keyword.id == new_keyword.id)
+    )
+    keyword_site = await mock_db_session.scalar(
+        select(KeywordSite).where(KeywordSite.keyword_id == new_keyword.id)
+    )
+    assert keyword is None
+    assert keyword_site is None
+    assert not await is_my_keyword(mock_db_session, user_id, new_keyword.id)
 
 
 @pytest.mark.asyncio

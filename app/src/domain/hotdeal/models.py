@@ -23,10 +23,20 @@ class Keyword(Base):
     title = Column(String, nullable=False)
     wdate = Column(DateTime(timezone=True), default=utc_now, nullable=False)
 
-    users = relationship("User", secondary="user_keywords", back_populates="keywords")
-    mail_logs = relationship("MailLog", back_populates="keyword")
+    users = relationship(
+        "User",
+        secondary="user_keywords",
+        back_populates="keywords",
+        passive_deletes=True,
+    )
+    mail_logs = relationship(
+        "MailLog", back_populates="keyword", passive_deletes=True
+    )
     sites = relationship(
-        "KeywordSite", back_populates="keyword", cascade="all, delete-orphan"
+        "KeywordSite",
+        back_populates="keyword",
+        cascade="all, delete-orphan",
+        passive_deletes=True,
     )
 
 
@@ -34,7 +44,10 @@ class KeywordSite(Base):
     __tablename__ = "hotdeal_keyword_sites"
 
     keyword_id = Column(
-        Integer, ForeignKey("hotdeal_keywords.id"), primary_key=True, nullable=False
+        Integer,
+        ForeignKey("hotdeal_keywords.id", ondelete="CASCADE"),
+        primary_key=True,
+        nullable=False,
     )
     site_name = Column(Enum(SiteName), primary_key=True, nullable=False)
     external_id = Column(String, nullable=False)
