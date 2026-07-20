@@ -27,6 +27,7 @@ class ProxyState:
     last_failure_type: ProxyFailureType | None = None
     last_failed_at: datetime | None = None
     soft_ban_until: datetime | None = None
+    hard_ban_until: datetime | None = None
     is_hard_banned: bool = False
 
 
@@ -209,7 +210,7 @@ class ProxyManager:
                 proxies={"http": proxy_url, "https": proxy_url},
                 timeout=settings.PROXY_HEALTHCHECK_TIMEOUT_SECONDS,
             )
-            return response.status_code < 500
+            return 200 <= response.status_code < 300
         except Exception as e:
             logger.debug("프록시 헬스체크 실패: proxy=%s, error=%s", proxy_url, e)
             return False
@@ -235,11 +236,20 @@ class ProxyManager:
 
             pool_size_before = len(self._proxy_set)
             added = 0
-            unhealthy = 0
+            healthcheck_failed = 0
+            unverified_candidates: list[str] = []
+            added_unverified = 0
             skipped_existing = 0
             skipped_hard_banned = 0
+            skipped_non_public = 0
             for proxy_url in candidates:
+                if not self._is_public_proxy_endpoint(proxy_url):
+                    skipped_non_public += 1
+                    continue
                 state = self._ensure_proxy_state(proxy_url)
+                if self._release_expired_hard_ban(state):
+                    logger.info("만료된 프록시 하드 밴 해제: proxy=%s", proxy_url)
+
                 if state.is_hard_banned:
                     skipped_hard_banned += 1
                     continue
@@ -247,11 +257,20 @@ class ProxyManager:
                     skipped_existing += 1
                     continue
                 if not self._is_proxy_healthy(proxy_url):
-                    unhealthy += 1
-                    self.record_proxy_failure(proxy_url, ProxyFailureType.NETWORK)
+                    healthcheck_failed += 1
+                    # 제3자 점검 실패만으로 폐기하지 않고, 부족분에 한해 대상 사이트가 최종 검증합니다.
+                    unverified_candidates.append(proxy_url)
                     continue
                 if self.register_proxy(proxy_url):
                     added += 1
+
+            required_proxy_count = max(1, settings.MIN_AVAILABLE_PROXIES)
+            for proxy_url in unverified_candidates:
+                if self.get_available_proxy_count() >= required_proxy_count:
+                    break
+                if self.register_proxy(proxy_url):
+                    added += 1
+                    added_unverified += 1
 
             if added > 0:
                 self._mark_source_success()
@@ -260,14 +279,17 @@ class ProxyManager:
 
             metrics = self.get_metrics()
             logger.info(
-                "프록시 수집 결과: candidates=%s, added=%s, unhealthy=%s, "
-                "skipped_existing=%s, skipped_hard_banned=%s, pool_size_before=%s, "
+                "프록시 수집 결과: candidates=%s, added=%s, added_unverified=%s, "
+                "healthcheck_failed=%s, skipped_existing=%s, skipped_hard_banned=%s, "
+                "skipped_non_public=%s, pool_size_before=%s, "
                 "pool_size_after=%s, active=%s, soft_banned=%s, hard_banned=%s",
                 len(candidates),
                 added,
-                unhealthy,
+                added_unverified,
+                healthcheck_failed,
                 skipped_existing,
                 skipped_hard_banned,
+                skipped_non_public,
                 pool_size_before,
                 len(self._proxy_set),
                 metrics["active_proxy_count"],
@@ -315,6 +337,40 @@ class ProxyManager:
         current = now or self._now()
         return state.soft_ban_until > current
 
+    def _has_active_hard_ban(
+        self,
+        state: ProxyState,
+        *,
+        now: datetime | None = None,
+    ) -> bool:
+        if not state.is_hard_banned:
+            return False
+        if state.hard_ban_until is None:
+            return True
+        current = now or self._now()
+        return state.hard_ban_until > current
+
+    def _release_expired_hard_ban(
+        self,
+        state: ProxyState,
+        *,
+        now: datetime | None = None,
+    ) -> bool:
+        current = now or self._now()
+        if not state.is_hard_banned or self._has_active_hard_ban(
+            state,
+            now=current,
+        ):
+            return False
+
+        state.failure_count = 0
+        state.last_failure_type = None
+        state.last_failed_at = None
+        state.soft_ban_until = None
+        state.hard_ban_until = None
+        state.is_hard_banned = False
+        return True
+
     def get_next_proxy(self) -> str | None:
         """다음 사용 가능한 프록시를 반환합니다."""
         if not self.proxies:
@@ -325,6 +381,9 @@ class ProxyManager:
         for _ in range(len(self.proxies)):
             proxy = self.proxies.popleft()
             state = self._ensure_proxy_state(proxy)
+            if self._release_expired_hard_ban(state):
+                logger.info("만료된 프록시 하드 밴 해제: proxy=%s", proxy)
+
             if state.is_hard_banned:
                 self._proxy_set.discard(proxy)
                 logger.debug("하드 밴 프록시 제거: %s", proxy)
@@ -352,6 +411,7 @@ class ProxyManager:
 
     def register_proxy(self, proxy_url: str) -> bool:
         state = self._ensure_proxy_state(proxy_url)
+        self._release_expired_hard_ban(state)
         if state.is_hard_banned:
             return False
         if proxy_url in self._proxy_set:
@@ -368,6 +428,7 @@ class ProxyManager:
     ) -> ProxyState:
         state = self._ensure_proxy_state(proxy_url)
         timestamp = failed_at or self._now()
+        self._release_expired_hard_ban(state, now=timestamp)
 
         state.failure_count += 1
         state.last_failure_type = failure_type
@@ -379,14 +440,18 @@ class ProxyManager:
         hard_threshold = max(soft_threshold, settings.PROXY_HARD_BAN_FAILURE_THRESHOLD)
 
         if state.failure_count >= hard_threshold:
+            ttl_seconds = max(1, settings.PROXY_HARD_BAN_TTL_SECONDS)
             state.is_hard_banned = True
             state.soft_ban_until = None
+            state.hard_ban_until = timestamp + timedelta(seconds=ttl_seconds)
             self._remove_from_pool(proxy_url)
             logger.warning(
-                "프록시 하드 밴 적용: proxy=%s, failure_count=%s, failure_type=%s",
+                "프록시 하드 밴 적용: proxy=%s, failure_count=%s, "
+                "failure_type=%s, until=%s",
                 proxy_url,
                 state.failure_count,
                 failure_type.value,
+                state.hard_ban_until.isoformat(),
             )
             return state
 
@@ -444,6 +509,7 @@ class ProxyManager:
             state.last_failure_type = None
             state.last_failed_at = None
             state.soft_ban_until = None
+            state.hard_ban_until = None
             state.is_hard_banned = False
             summary["reset"] += 1
 
@@ -468,6 +534,7 @@ class ProxyManager:
 
     def record_proxy_success(self, proxy_url: str) -> ProxyState:
         state = self._ensure_proxy_state(proxy_url)
+        self._release_expired_hard_ban(state)
         if state.is_hard_banned:
             return state
 
@@ -496,7 +563,7 @@ class ProxyManager:
         soft_banned_count = 0
         hard_banned_count = 0
         for state in self._proxy_states.values():
-            if state.is_hard_banned:
+            if self._has_active_hard_ban(state, now=now):
                 hard_banned_count += 1
                 continue
             if self._has_active_soft_ban(state, now=now):
@@ -505,7 +572,7 @@ class ProxyManager:
         active_proxy_count = 0
         for proxy_url in self._proxy_set:
             state = self._ensure_proxy_state(proxy_url)
-            if state.is_hard_banned:
+            if self._has_active_hard_ban(state, now=now):
                 continue
             if self._has_active_soft_ban(state, now=now):
                 continue

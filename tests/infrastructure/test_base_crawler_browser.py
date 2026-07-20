@@ -9,6 +9,7 @@ from app.src.core.config import settings
 from app.src.domain.hotdeal.enums import SiteName
 from app.src.domain.hotdeal.schemas import CrawledKeyword
 from app.src.Infrastructure.crawling.base_crawler import BaseCrawler
+from app.src.Infrastructure.crawling.browser_fetcher import DEFAULT_USER_AGENT
 
 
 class MockHttpxCrawler(BaseCrawler):
@@ -94,7 +95,11 @@ class TestFetchMethodBranching:
         crawler = MockHttpxCrawler(keyword="test", client=mock_client)
         result = await crawler.fetch()
 
-        mock_client.get.assert_called_once()
+        mock_client.get.assert_awaited_once_with(
+            "https://httpx-site.com",
+            timeout=10,
+            headers={"User-Agent": DEFAULT_USER_AGENT},
+        )
         assert result == "<html>httpx content</html>"
 
     @pytest.mark.asyncio
@@ -294,7 +299,7 @@ class TestFetchMethodBranching:
             patch.object(settings, "CRAWL_BLOCK_BACKOFF_BUDGET_SECONDS", 10.0),
             patch(
                 "app.src.Infrastructure.crawling.base_crawler.httpx.AsyncClient",
-                side_effect=lambda proxy: MockProxyAsyncClient(blocked_response),
+                side_effect=lambda **_kwargs: MockProxyAsyncClient(blocked_response),
             ),
             patch(
                 "app.src.Infrastructure.crawling.base_crawler.asyncio.sleep",
@@ -310,6 +315,32 @@ class TestFetchMethodBranching:
         mock_record_proxy_failure.assert_called_once()
         mock_sleep.assert_not_awaited()
         assert result is None
+
+    @pytest.mark.asyncio
+    async def test_proxy_request_uses_same_browser_user_agent(self):
+        """프록시 요청도 직접 요청과 동일한 브라우저 User-Agent를 사용해야 함"""
+        crawler = MockHttpxCrawler(keyword="test", client=MagicMock())
+        proxy_response = MagicMock(status_code=200, text="<html>proxy content</html>")
+
+        with (
+            patch.object(
+                crawler.proxy_manager,
+                "get_next_proxy",
+                return_value="http://1.1.1.1:8080",
+            ),
+            patch.object(crawler.proxy_manager, "record_proxy_success"),
+            patch(
+                "app.src.Infrastructure.crawling.base_crawler.httpx.AsyncClient",
+                return_value=MockProxyAsyncClient(proxy_response),
+            ) as mock_proxy_client_class,
+        ):
+            result = await crawler._fetch_with_proxy("https://httpx-site.com")
+
+        mock_proxy_client_class.assert_called_once_with(
+            proxy="http://1.1.1.1:8080",
+            headers={"User-Agent": DEFAULT_USER_AGENT},
+        )
+        assert result == "<html>proxy content</html>"
 
     @pytest.mark.asyncio
     async def test_fetchparse_stops_when_site_budget_exceeded(self):
