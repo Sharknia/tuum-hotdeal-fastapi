@@ -107,24 +107,56 @@ def test_soft_ban_ttl_expire_restores_active(proxy_manager):
         assert state.soft_ban_until is None
 
 
-def test_failed_proxy_not_reintroduced_across_batches(proxy_manager):
-    proxy_url = "http://10.0.0.1:8080"
+def test_hard_banned_proxy_reintroduced_after_ttl_across_batches(proxy_manager):
+    proxy_url = "http://8.8.4.4:8080"
+    source_response = FakeResponse()
+    source_response.content = build_proxy_table(
+        [("8.8.4.4", 8080, "anonymous", "yes")]
+    )
+    failed_at = datetime.now(UTC)
 
     with (
         patch.object(settings, "PROXY_SOFT_BAN_FAILURE_THRESHOLD", 1),
         patch.object(settings, "PROXY_HARD_BAN_FAILURE_THRESHOLD", 1),
+        patch.object(
+            settings,
+            "PROXY_HARD_BAN_TTL_SECONDS",
+            60,
+            create=True,
+        ),
         patch.object(settings, "PROXY_HEALTHCHECK_ENABLED", False),
-        patch("app.src.Infrastructure.crawling.proxy_manager.requests.get", return_value=FakeResponse()),
+        patch("app.src.Infrastructure.crawling.proxy_manager.requests.get", return_value=source_response),
     ):
         proxy_manager.fetch_proxies()
-        proxy_manager.record_proxy_failure(proxy_url, ProxyFailureType.BLOCKED)
-        assert proxy_manager.get_proxy_state(proxy_url).is_hard_banned is True
+        proxy_manager.record_proxy_failure(
+            proxy_url,
+            ProxyFailureType.BLOCKED,
+            failed_at=failed_at,
+        )
+        state = proxy_manager.get_proxy_state(proxy_url)
+        assert state is not None
+        assert state.is_hard_banned is True
 
-        proxy_manager.reset_proxies(clear_history=False)
-        proxy_manager.fetch_proxies()
+        with patch.object(
+            proxy_manager,
+            "_now",
+            return_value=failed_at + timedelta(seconds=59),
+        ):
+            proxy_manager.reset_proxies(clear_history=False)
+            proxy_manager.fetch_proxies()
+            assert proxy_url not in list(proxy_manager.proxies)
 
-    assert proxy_url not in list(proxy_manager.proxies)
-    assert proxy_manager.get_next_proxy() is None
+        with patch.object(
+            proxy_manager,
+            "_now",
+            return_value=failed_at + timedelta(seconds=61),
+        ):
+            proxy_manager.reset_proxies(clear_history=False)
+            proxy_manager.fetch_proxies()
+
+    assert proxy_url in list(proxy_manager.proxies)
+    assert state.is_hard_banned is False
+    assert state.failure_count == 0
 
 
 def test_extract_proxies_from_html_collects_full_table_without_limit(proxy_manager):
@@ -222,6 +254,44 @@ def test_healthcheck_accepts_public_proxy_endpoint(proxy_manager):
     ):
         assert proxy_manager._is_proxy_healthy("http://1.1.1.1:8080") is True
     mock_get.assert_called_once()
+
+
+def test_healthcheck_rejects_blocked_response(proxy_manager):
+    fake_response = FakeResponse()
+    fake_response.status_code = 403
+    with (
+        patch.object(settings, "PROXY_HEALTHCHECK_ENABLED", True),
+        patch(
+            "app.src.Infrastructure.crawling.proxy_manager.requests.get",
+            return_value=fake_response,
+        ),
+    ):
+        assert proxy_manager._is_proxy_healthy("http://1.1.1.1:8080") is False
+
+
+def test_healthcheck_failure_uses_candidate_without_accumulating_failure(proxy_manager):
+    proxy_url = "http://8.8.8.8:8080"
+    source_response = FakeResponse()
+    source_response.content = build_proxy_table(
+        [("8.8.8.8", 8080, "anonymous", "yes")]
+    )
+
+    with (
+        patch.object(settings, "MIN_AVAILABLE_PROXIES", 1),
+        patch(
+            "app.src.Infrastructure.crawling.proxy_manager.requests.get",
+            return_value=source_response,
+        ),
+        patch.object(proxy_manager, "_is_proxy_healthy", return_value=False),
+    ):
+        proxy_manager.fetch_proxies()
+
+    state = proxy_manager.get_proxy_state(proxy_url)
+    assert state is not None
+    assert state.failure_count == 0
+    assert state.last_failure_type is None
+    assert state.is_hard_banned is False
+    assert proxy_url in proxy_manager.proxies
 
 
 def test_get_metrics_does_not_mutate_soft_ban_state(proxy_manager):

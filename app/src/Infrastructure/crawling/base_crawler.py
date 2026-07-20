@@ -10,8 +10,13 @@ from app.src.core.config import settings
 from app.src.core.logger import logger
 from app.src.domain.hotdeal.enums import SiteName
 from app.src.domain.hotdeal.schemas import CrawledKeyword
-from app.src.Infrastructure.crawling.browser_fetcher import BrowserFetcher
+from app.src.Infrastructure.crawling.browser_fetcher import (
+    DEFAULT_USER_AGENT,
+    BrowserFetcher,
+)
 from app.src.Infrastructure.crawling.proxy_manager import ProxyFailureType, ProxyManager
+
+CRAWL_REQUEST_HEADERS = {"User-Agent": DEFAULT_USER_AGENT}
 
 
 class BaseCrawler(ABC):
@@ -57,7 +62,11 @@ class BaseCrawler(ABC):
     async def _fetch_with_httpx(self, url: str, timeout: int = 10) -> str | None:
         logger.debug(f"[{self.keyword}] 요청: {url}")
         try:
-            response = await self.client.get(url, timeout=timeout)
+            response = await self.client.get(
+                url,
+                timeout=timeout,
+                headers=CRAWL_REQUEST_HEADERS,
+            )
 
             if response.status_code in self.blocked_status_codes:
                 backoff_seconds = self._get_backoff_seconds(response)
@@ -107,7 +116,10 @@ class BaseCrawler(ABC):
                 return None
 
             try:
-                async with httpx.AsyncClient(proxy=proxy_url) as proxy_client:
+                async with httpx.AsyncClient(
+                    proxy=proxy_url,
+                    headers=CRAWL_REQUEST_HEADERS,
+                ) as proxy_client:
                     response = await proxy_client.get(url, timeout=timeout)
 
                     if response.status_code == 200:
