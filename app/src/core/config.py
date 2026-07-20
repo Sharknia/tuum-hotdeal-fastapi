@@ -58,6 +58,7 @@ class Settings(BaseSettings):
     PROXY_HEALTHCHECK_ENABLED: bool = True
     PROXY_HEALTHCHECK_URL: str = "https://httpbin.org/ip"
     PROXY_HEALTHCHECK_TIMEOUT_SECONDS: float = 5.0
+    PROXY_HEALTHCHECK_MAX_CANDIDATES: int = 10
     PROXY_SOURCE_FAILURE_THRESHOLD: int = 3
     PROXY_SOURCE_COOLDOWN_SECONDS: int = 600
 

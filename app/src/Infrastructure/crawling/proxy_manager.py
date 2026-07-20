@@ -237,7 +237,9 @@ class ProxyManager:
             pool_size_before = len(self._proxy_set)
             added = 0
             healthcheck_failed = 0
-            unverified_candidates: list[str] = []
+            healthcheck_attempted = 0
+            healthcheck_skipped = 0
+            eligible_candidates: list[str] = []
             added_unverified = 0
             skipped_existing = 0
             skipped_hard_banned = 0
@@ -256,6 +258,29 @@ class ProxyManager:
                 if proxy_url in self._proxy_set:
                     skipped_existing += 1
                     continue
+
+                eligible_candidates.append(proxy_url)
+
+            required_proxy_count = max(1, settings.MIN_AVAILABLE_PROXIES)
+            current_available = self.get_available_proxy_count()
+            healthcheck_limit = max(
+                required_proxy_count,
+                settings.PROXY_HEALTHCHECK_MAX_CANDIDATES,
+            )
+            unverified_candidates: list[str] = []
+            for index, proxy_url in enumerate(eligible_candidates):
+                if current_available >= required_proxy_count:
+                    healthcheck_skipped += len(eligible_candidates) - index
+                    break
+
+                if healthcheck_attempted >= healthcheck_limit:
+                    # 외부 헬스체크는 참고 신호이므로 미검사 후보도 부족분에 활용합니다.
+                    remaining_candidates = eligible_candidates[index:]
+                    unverified_candidates.extend(remaining_candidates)
+                    healthcheck_skipped += len(remaining_candidates)
+                    break
+
+                healthcheck_attempted += 1
                 if not self._is_proxy_healthy(proxy_url):
                     healthcheck_failed += 1
                     # 제3자 점검 실패만으로 폐기하지 않고, 부족분에 한해 대상 사이트가 최종 검증합니다.
@@ -263,14 +288,15 @@ class ProxyManager:
                     continue
                 if self.register_proxy(proxy_url):
                     added += 1
+                    current_available += 1
 
-            required_proxy_count = max(1, settings.MIN_AVAILABLE_PROXIES)
             for proxy_url in unverified_candidates:
-                if self.get_available_proxy_count() >= required_proxy_count:
+                if current_available >= required_proxy_count:
                     break
                 if self.register_proxy(proxy_url):
                     added += 1
                     added_unverified += 1
+                    current_available += 1
 
             if added > 0:
                 self._mark_source_success()
@@ -280,13 +306,16 @@ class ProxyManager:
             metrics = self.get_metrics()
             logger.info(
                 "프록시 수집 결과: candidates=%s, added=%s, added_unverified=%s, "
-                "healthcheck_failed=%s, skipped_existing=%s, skipped_hard_banned=%s, "
-                "skipped_non_public=%s, pool_size_before=%s, "
+                "healthcheck_attempted=%s, healthcheck_failed=%s, "
+                "healthcheck_skipped=%s, skipped_existing=%s, "
+                "skipped_hard_banned=%s, skipped_non_public=%s, pool_size_before=%s, "
                 "pool_size_after=%s, active=%s, soft_banned=%s, hard_banned=%s",
                 len(candidates),
                 added,
                 added_unverified,
+                healthcheck_attempted,
                 healthcheck_failed,
+                healthcheck_skipped,
                 skipped_existing,
                 skipped_hard_banned,
                 skipped_non_public,
@@ -429,6 +458,9 @@ class ProxyManager:
         state = self._ensure_proxy_state(proxy_url)
         timestamp = failed_at or self._now()
         self._release_expired_hard_ban(state, now=timestamp)
+        if self._has_active_hard_ban(state, now=timestamp):
+            # 동시 요청의 지연된 실패가 기존 하드 밴 만료 시각을 연장하지 않게 합니다.
+            return state
 
         state.failure_count += 1
         state.last_failure_type = failure_type
