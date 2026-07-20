@@ -24,6 +24,7 @@ from app.src.domain.mail.models import MailLog
 from app.src.domain.user.models import User, user_keywords
 
 # 프로젝트의 공통 설정과 DB 세션을 가져옵니다
+from app.src.Infrastructure.crawling.base_crawler import BaseCrawler
 from app.src.Infrastructure.crawling.crawlers import (
     get_active_sites,
     get_crawler,
@@ -555,6 +556,7 @@ async def _run_job_once():
             return
 
         _reconcile_algumon_proxy_history(active_sites)
+        BaseCrawler.start_direct_access_batch()
         PROXY_MANAGER.start_batch()
         proxy_pool_ready = PROXY_MANAGER.ensure_min_available_proxies(
             settings.MIN_AVAILABLE_PROXIES
