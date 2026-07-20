@@ -88,6 +88,37 @@ def test_soft_hard_ban_state_transition(proxy_manager):
         assert third.soft_ban_until is None
 
 
+def test_active_hard_ban_ignores_late_concurrent_failure(proxy_manager):
+    proxy_url = "http://1.1.1.1:8080"
+    first_failed_at = datetime.now(UTC)
+    late_failed_at = first_failed_at + timedelta(seconds=30)
+    proxy_manager.register_proxy(proxy_url)
+
+    with (
+        patch.object(settings, "PROXY_SOFT_BAN_FAILURE_THRESHOLD", 1),
+        patch.object(settings, "PROXY_HARD_BAN_FAILURE_THRESHOLD", 1),
+        patch.object(settings, "PROXY_HARD_BAN_TTL_SECONDS", 60),
+    ):
+        state = proxy_manager.record_proxy_failure(
+            proxy_url,
+            ProxyFailureType.BLOCKED,
+            failed_at=first_failed_at,
+        )
+        original_hard_ban_until = state.hard_ban_until
+
+        late_state = proxy_manager.record_proxy_failure(
+            proxy_url,
+            ProxyFailureType.NETWORK,
+            failed_at=late_failed_at,
+        )
+
+    assert late_state is state
+    assert state.failure_count == 1
+    assert state.last_failure_type == ProxyFailureType.BLOCKED
+    assert state.last_failed_at == first_failed_at
+    assert state.hard_ban_until == original_hard_ban_until
+
+
 def test_soft_ban_ttl_expire_restores_active(proxy_manager):
     proxy_url = "http://2.2.2.2:8080"
     proxy_manager.register_proxy(proxy_url)
@@ -292,6 +323,43 @@ def test_healthcheck_failure_uses_candidate_without_accumulating_failure(proxy_m
     assert state.last_failure_type is None
     assert state.is_hard_banned is False
     assert proxy_url in proxy_manager.proxies
+
+
+def test_fetch_proxies_limits_healthchecks_and_reuses_cached_available_count(
+    proxy_manager,
+):
+    source_response = FakeResponse()
+    source_response.content = build_proxy_table(
+        [
+            (f"8.8.8.{index}", 8000 + index, "anonymous", "yes")
+            for index in range(1, 13)
+        ]
+    )
+    original_get_available_proxy_count = proxy_manager.get_available_proxy_count
+
+    with (
+        patch.object(settings, "MIN_AVAILABLE_PROXIES", 5),
+        patch.object(settings, "PROXY_HEALTHCHECK_MAX_CANDIDATES", 2),
+        patch(
+            "app.src.Infrastructure.crawling.proxy_manager.requests.get",
+            return_value=source_response,
+        ),
+        patch.object(
+            proxy_manager,
+            "_is_proxy_healthy",
+            return_value=False,
+        ) as mock_healthcheck,
+        patch.object(
+            proxy_manager,
+            "get_available_proxy_count",
+            wraps=original_get_available_proxy_count,
+        ) as mock_available_count,
+    ):
+        proxy_manager.fetch_proxies()
+
+    assert mock_healthcheck.call_count == 5
+    assert mock_available_count.call_count == 1
+    assert proxy_manager.get_available_proxy_count() == 5
 
 
 def test_get_metrics_does_not_mutate_soft_ban_state(proxy_manager):
