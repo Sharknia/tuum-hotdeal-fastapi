@@ -60,6 +60,13 @@ class MockProxyAsyncClient:
         return self._response
 
 
+@pytest.fixture(autouse=True)
+def reset_direct_access_batch():
+    BaseCrawler.start_direct_access_batch()
+    yield
+    BaseCrawler.start_direct_access_batch()
+
+
 class TestRequiresBrowserAttribute:
     """requires_browser 속성 테스트"""
 
@@ -101,6 +108,77 @@ class TestFetchMethodBranching:
             headers={"User-Agent": DEFAULT_USER_AGENT},
         )
         assert result == "<html>httpx content</html>"
+
+    @pytest.mark.asyncio
+    async def test_concurrent_direct_blocks_create_one_probe_per_site(self):
+        """동시 요청이어도 차단되는 직접 요청은 사이트별 배치당 한 번만 수행해야 함"""
+        mock_client = MagicMock()
+        blocked_response = MagicMock(
+            status_code=403,
+            text="Forbidden",
+            headers={},
+        )
+        mock_client.get = AsyncMock(return_value=blocked_response)
+        first_crawler = MockHttpxCrawler(keyword="first", client=mock_client)
+        second_crawler = MockHttpxCrawler(keyword="second", client=mock_client)
+
+        with (
+            patch.object(
+                first_crawler,
+                "_fetch_with_proxy",
+                new=AsyncMock(return_value="first proxy"),
+            ) as first_proxy_fetch,
+            patch.object(
+                second_crawler,
+                "_fetch_with_proxy",
+                new=AsyncMock(return_value="second proxy"),
+            ) as second_proxy_fetch,
+            patch(
+                "app.src.Infrastructure.crawling.base_crawler.asyncio.sleep",
+                new=AsyncMock(),
+            ),
+        ):
+            results = await asyncio.gather(
+                first_crawler.fetch(),
+                second_crawler.fetch(),
+            )
+
+        assert results == ["first proxy", "second proxy"]
+        assert mock_client.get.await_count == 1
+        first_proxy_fetch.assert_awaited_once()
+        second_proxy_fetch.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_direct_access_ban_is_reset_for_next_batch(self):
+        """직접 접근 밴은 다음 배치 시작 시 영구 이력 없이 초기화되어야 함"""
+        first_client = MagicMock()
+        first_client.get = AsyncMock(
+            return_value=MagicMock(status_code=403, text="Forbidden", headers={})
+        )
+        first_crawler = MockHttpxCrawler(keyword="first", client=first_client)
+
+        with (
+            patch.object(
+                first_crawler,
+                "_fetch_with_proxy",
+                new=AsyncMock(return_value="proxy"),
+            ),
+            patch(
+                "app.src.Infrastructure.crawling.base_crawler.asyncio.sleep",
+                new=AsyncMock(),
+            ),
+        ):
+            assert await first_crawler.fetch() == "proxy"
+
+        BaseCrawler.start_direct_access_batch()
+        second_client = MagicMock()
+        second_client.get = AsyncMock(
+            return_value=MagicMock(status_code=200, text="direct", headers={})
+        )
+        second_crawler = MockHttpxCrawler(keyword="second", client=second_client)
+
+        assert await second_crawler.fetch() == "direct"
+        second_client.get.assert_awaited_once()
 
     @pytest.mark.asyncio
     async def test_browser_crawler_uses_browser_fetch(self):

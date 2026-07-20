@@ -9,6 +9,8 @@ from app.src.Infrastructure.crawling.base_crawler import BaseCrawler
 
 
 class AlgumonCrawler(BaseCrawler):
+    # 운영 서버의 직접 IP는 차단되므로 불필요한 probe 없이 항상 프록시를 사용합니다.
+    direct_access_enabled = False
     SEARCH_URL_BASE = "https://www.algumon.com/n/deal"
     DEAL_URL_TEMPLATE = "https://www.algumon.com/n/deal/{post_id}"
     DEAL_CARD_ID_PREFIX = "deal-"

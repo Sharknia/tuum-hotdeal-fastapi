@@ -3,6 +3,7 @@ from abc import ABC, abstractmethod
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
 from math import isfinite
+from typing import ClassVar
 
 import httpx
 
@@ -21,7 +22,10 @@ CRAWL_REQUEST_HEADERS = {"User-Agent": DEFAULT_USER_AGENT}
 
 class BaseCrawler(ABC):
     requires_browser: bool = False
+    direct_access_enabled: bool = True
     blocked_status_codes: set[int] = {403, 429, 430}
+    _direct_access_states: ClassVar[dict[SiteName, bool]] = {}
+    _direct_access_probe_locks: ClassVar[dict[SiteName, asyncio.Lock]] = {}
 
     def __init__(
         self,
@@ -51,13 +55,60 @@ class BaseCrawler(ABC):
     def parse(self, html: str) -> list[CrawledKeyword]:
         pass
 
+    @classmethod
+    def start_direct_access_batch(cls) -> None:
+        """새 배치에서 사이트별 직접 접근 상태를 다시 판정할 수 있도록 초기화합니다."""
+        BaseCrawler._direct_access_states.clear()
+        BaseCrawler._direct_access_probe_locks.clear()
+
+    def _get_direct_access_state(self) -> bool | None:
+        return BaseCrawler._direct_access_states.get(self.site_name)
+
+    def _mark_direct_access_allowed(self) -> None:
+        # 같은 시점에 차단 응답을 받은 요청이 있으면 늦은 성공 응답으로 밴을 되돌리지 않습니다.
+        if self._get_direct_access_state() is not False:
+            BaseCrawler._direct_access_states[self.site_name] = True
+
+    def _ban_direct_access_for_batch(self, reason: str) -> None:
+        if self._get_direct_access_state() is False:
+            return
+        BaseCrawler._direct_access_states[self.site_name] = False
+        logger.warning(
+            "[METRIC] direct_access_batch_ban site=%s reason=%s",
+            self.site_name.value,
+            reason,
+        )
+
+    def _get_direct_access_probe_lock(self) -> asyncio.Lock:
+        lock = BaseCrawler._direct_access_probe_locks.get(self.site_name)
+        if lock is None:
+            lock = asyncio.Lock()
+            BaseCrawler._direct_access_probe_locks[self.site_name] = lock
+        return lock
+
     async def fetch(self, url: str | None = None, timeout: int = 10) -> str | None:
         target_url = url or self.url
 
         if self.requires_browser:
             return await self._fetch_with_browser(target_url)
 
-        return await self._fetch_with_httpx(target_url, timeout)
+        if not self.direct_access_enabled:
+            return await self._fetch_with_proxy(target_url, timeout)
+
+        direct_access_state = self._get_direct_access_state()
+        if direct_access_state is False:
+            return await self._fetch_with_proxy(target_url, timeout)
+        if direct_access_state is True:
+            return await self._fetch_with_httpx(target_url, timeout)
+
+        # 동시 크롤링에서도 사이트별 첫 직접 probe는 한 요청만 수행합니다.
+        async with self._get_direct_access_probe_lock():
+            direct_access_state = self._get_direct_access_state()
+            if direct_access_state is False:
+                return await self._fetch_with_proxy(target_url, timeout)
+            if direct_access_state is True:
+                return await self._fetch_with_httpx(target_url, timeout)
+            return await self._fetch_with_httpx(target_url, timeout)
 
     async def _fetch_with_httpx(self, url: str, timeout: int = 10) -> str | None:
         logger.debug(f"[{self.keyword}] 요청: {url}")
@@ -69,6 +120,7 @@ class BaseCrawler(ABC):
             )
 
             if response.status_code in self.blocked_status_codes:
+                self._ban_direct_access_for_batch(f"http_{response.status_code}")
                 backoff_seconds = self._get_backoff_seconds(response)
                 if self._is_backoff_budget_exceeded(
                     0.0,
@@ -91,12 +143,14 @@ class BaseCrawler(ABC):
                 )
 
             response.raise_for_status()
+            self._mark_direct_access_allowed()
             logger.debug(f"[{self.keyword}] 요청 성공: {url}")
             return response.text
 
         except httpx.RequestError as e:
+            self._ban_direct_access_for_batch(type(e).__name__)
             logger.error(f"[{self.keyword}] 요청 실패: {e}")
-            return None
+            return await self._fetch_with_proxy(url, timeout)
 
     async def _fetch_with_browser(self, url: str, wait_seconds: int = 3) -> str | None:
         logger.debug(f"[{self.keyword}] 브라우저 요청: {url}")

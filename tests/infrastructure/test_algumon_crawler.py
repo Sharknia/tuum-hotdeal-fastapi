@@ -1,4 +1,6 @@
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import pytest
 
 from app.src.domain.hotdeal.enums import SiteName
 from app.src.Infrastructure.crawling.crawlers.algumon import AlgumonCrawler
@@ -44,6 +46,24 @@ def test_algumon_crawler_builds_new_search_url():
         == "https://www.algumon.com/n/deal?keyword=%ED%85%8C%EC%8A%A4%ED%8A%B8+%EC%83%81%ED%92%88"
     )
     assert crawler.search_url == crawler.url
+
+
+@pytest.mark.asyncio
+async def test_algumon_crawler_skips_direct_request():
+    client = MagicMock()
+    client.get = AsyncMock()
+    crawler = AlgumonCrawler(keyword="테스트 상품", client=client)
+
+    with patch.object(
+        crawler,
+        "_fetch_with_proxy",
+        new=AsyncMock(return_value="proxy html"),
+    ) as mock_proxy_fetch:
+        result = await crawler.fetch()
+
+    assert result == "proxy html"
+    client.get.assert_not_awaited()
+    mock_proxy_fetch.assert_awaited_once_with(crawler.url, 10)
 
 
 def test_algumon_crawler_parses_new_deal_card_structure():
